@@ -1,0 +1,6 @@
+venv/
+mag/
+models/
+Open3d-ML/
+__pycache__/
+clouds/
