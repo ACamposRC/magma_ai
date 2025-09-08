@@ -128,6 +128,34 @@ def distance(p1, p2):
     return np.sqrt(sum((a - b) ** 2 for a, b in zip(p1, p2)))
 
 
+def quat_trans_to_mat4(q, t):
+    """q=(x,y,z,w), t=(tx,ty,tz). Devuelve matriz 4x4 row-major."""
+    x, y, z, w = q
+    xx, yy, zz = x*x, y*y, z*z
+    xy, xz, yz = x*y, x*z, y*z
+    wx, wy, wz = w*x, w*y, w*z
+
+    R00 = 1 - 2*(yy + zz)
+    R01 = 2*(xy - wz)
+    R02 = 2*(xz + wy)
+
+    R10 = 2*(xy + wz)
+    R11 = 1 - 2*(xx + zz)
+    R12 = 2*(yz - wx)
+
+    R20 = 2*(xz - wy)
+    R21 = 2*(yz + wx)
+    R22 = 1 - 2*(xx + yy)
+
+    tx, ty, tz = t
+    return [
+        [R00, R01, R02, tx],
+        [R10, R11, R12, ty],
+        [R20, R21, R22, tz],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+
+
 def serialize_e57_node(node, max_array_preview=10):
     """
     Serialize pye57 nodes (ScanHeader, StructureNode, FloatNode, arrays) into a JSON-serializable dict.
@@ -283,30 +311,43 @@ def extract_and_save_images_and_metadata(e57_path, output_folder):
             image_path = os.path.join(output_folder, f"{name}.jpg")
             cv2.imwrite(image_path, image)
             metadata["image_file"] = image_path
+
+            # Nombre + dimensiones visibles en el visor
+            metadata["name"] = name
+            try:
+                metadata["image"] = {
+                    "width_px":  int(rep["imageWidth"].value()) if "imageWidth" in rep else int(image.shape[1]),
+                    "height_px": int(rep["imageHeight"].value()) if "imageHeight" in rep else int(image.shape[0]),
+                }
+            except Exception:
+                metadata["image"] = {"width_px": int(
+                    image.shape[1]), "height_px": int(image.shape[0])}
+
         except KeyError:
             print(
                 f"No jpegImage found in representation for image {idx}, skipping.")
             continue
 
         # -------------------
-        # Camera pose
+        # Camera pose  (E57_pose + pose_matrix)
         # -------------------
         img_position = None
         if img_node.get('pose'):
             pose = img_node["pose"]
             translation = tuple(pose["translation"][i].value()
                                 for i in range(3))
-            rotation = tuple(pose["rotation"][i].value() for i in range(4))
+            rotation = tuple(pose["rotation"][i].value()
+                             for i in range(4))  # (x,y,z,w)
             metadata["pose"] = {
-                "translation": {"x": translation[0], "y": translation[1], "z": translation[2]},
-                "rotation_quaternion": {"x": rotation[0], "y": rotation[1], "z": rotation[2], "w": rotation[3]},
+                "translation": {"x": float(translation[0]), "y": float(translation[1]), "z": float(translation[2])},
+                "rotation_quaternion": {"x": float(rotation[0]), "y": float(rotation[1]), "z": float(rotation[2]), "w": float(rotation[3])},
             }
+            metadata["pose_matrix"] = quat_trans_to_mat4(rotation, translation)
             img_position = translation
 
         # -------------------
         # Camera intrinsics (pinhole only)
         # -------------------
-        print(rep_type)
         if rep_type == "pinhole":
             intrinsics = {}
 
@@ -316,56 +357,84 @@ def extract_and_save_images_and_metadata(e57_path, output_folder):
                 except Exception:
                     return None
 
-            # Campos del PinholeRepresentation en E57 / libE57Format
-            # (si el exportador los incluyó en el archivo)
-            intrinsics["focalLength_m"] = get_val(
-                rep, "focalLength")     # metros
-            intrinsics["pixelWidth_m"] = get_val(
-                rep, "pixelWidth")      # metros/pixel
-            intrinsics["pixelHeight_m"] = get_val(
-                rep, "pixelHeight")     # metros/pixel
+            # Campos mostrados en el visor
+            intrinsics["imageWidth"] = get_val(rep, "imageWidth")        # px
+            intrinsics["imageHeight"] = get_val(rep, "imageHeight")       # px
+            intrinsics["pixelWidth"] = get_val(rep, "pixelWidth")        # m/px
+            intrinsics["pixelHeight"] = get_val(
+                rep, "pixelHeight")       # m/px
+            intrinsics["focalLength"] = get_val(rep, "focalLength")       # m
             intrinsics["principalPointX"] = get_val(
-                rep, "principalPointX")  # píxeles
+                rep, "principalPointX")   # px
             intrinsics["principalPointY"] = get_val(
-                rep, "principalPointY")  # píxeles
-            intrinsics["imageWidth_px"] = get_val(
-                rep, "imageWidth")      # píxeles
-            intrinsics["imageHeight_px"] = get_val(
-                rep, "imageHeight")     # píxeles
+                rep, "principalPointY")   # px
 
-            # Opcional: calcular fx, fy y la matriz K (en píxeles)
-            fx = (intrinsics["focalLength_m"] / intrinsics["pixelWidth_m"]
-                  if intrinsics["focalLength_m"] and intrinsics["pixelWidth_m"] else None)
-            fy = (intrinsics["focalLength_m"] / intrinsics["pixelHeight_m"]
-                  if intrinsics["focalLength_m"] and intrinsics["pixelHeight_m"] else None)
+            # Matriz K (en píxeles), si es posible
+            fx = (intrinsics["focalLength"] / intrinsics["pixelWidth"]
+                  if intrinsics["focalLength"] and intrinsics["pixelWidth"] else None)
+            fy = (intrinsics["focalLength"] / intrinsics["pixelHeight"]
+                  if intrinsics["focalLength"] and intrinsics["pixelHeight"] else None)
+            cx = intrinsics["principalPointX"]
+            cy = intrinsics["principalPointY"]
 
-            if (fx and fy and
-                intrinsics["principalPointX"] is not None and
-                    intrinsics["principalPointY"] is not None):
+            if fx and fy and cx is not None and cy is not None:
                 intrinsics["K"] = [
-                    [float(fx), 0.0, float(intrinsics["principalPointX"])],
-                    [0.0, float(fy), float(intrinsics["principalPointY"])],
-                    [0.0, 0.0, 1.0],
+                    [float(fx), 0.0,        float(cx)],
+                    [0.0,       float(fy),  float(cy)],
+                    [0.0,       0.0,        1.0],
                 ]
 
             metadata["camera_intrinsics"] = intrinsics
+
         # -------------------
-        # Nearest sweep
+        # Nearest sweep + proxies de caja/centro
         # -------------------
         if img_position:
             distances = [distance(img_position, pos) if pos else float(
                 "inf") for pos in sweeps_positions]
             closest_idx = int(np.argmin(distances))
             metadata["closest_sweep_index"] = closest_idx
-            print(dir(sweeps_metadata[closest_idx]))
             closest_sweep = serialize_deep_raw(sweeps_metadata[closest_idx])
             sweep_pos = sweeps_positions[closest_idx]
-            print(sweep_pos)
             if sweep_pos:
-                print('cd')
                 closest_sweep["position"] = sweep_pos
             metadata["closest_sweep_metadata"] = closest_sweep
-            metadata["closest_sweep_metadata"]["position"] = sweep_pos
+
+            # Proxy: bounds del sweep como aproximación a "Local box dimensions" y "Box center"
+            try:
+                cs = sweeps_metadata[closest_idx]
+                if "cartesianBounds" in cs:
+                    cb = cs["cartesianBounds"]
+                    minX = float(cb["minX"].value()) if cb.get(
+                        "minX") else None
+                    maxX = float(cb["maxX"].value()) if cb.get(
+                        "maxX") else None
+                    minY = float(cb["minY"].value()) if cb.get(
+                        "minY") else None
+                    maxY = float(cb["maxY"].value()) if cb.get(
+                        "maxY") else None
+                    minZ = float(cb["minZ"].value()) if cb.get(
+                        "minZ") else None
+                    maxZ = float(cb["maxZ"].value()) if cb.get(
+                        "maxZ") else None
+
+                    if None not in (minX, maxX, minY, maxY, minZ, maxZ):
+                        box_center = (
+                            (minX + maxX) / 2.0,
+                            (minY + maxY) / 2.0,
+                            (minZ + maxZ) / 2.0,
+                        )
+                        local_box_dims = (
+                            (maxX - minX),
+                            (maxY - minY),
+                            (maxZ - minZ),
+                        )
+                        metadata["box_center_proxy"] = {
+                            "x": box_center[0], "y": box_center[1], "z": box_center[2]}
+                        metadata["local_box_dimensions_proxy"] = {
+                            "dx": local_box_dims[0], "dy": local_box_dims[1], "dz": local_box_dims[2]}
+            except Exception:
+                pass
         else:
             metadata["closest_sweep_index"] = None
             metadata["closest_sweep_metadata"] = None
@@ -373,7 +442,8 @@ def extract_and_save_images_and_metadata(e57_path, output_folder):
         # -------------------
         # Save JSON metadata
         # -------------------
-        metadata_path = os.path.join(output_folder, f"{name}_metadata.json")
+        metadata_path = os.path.join(
+            output_folder, f"{metadata.get('name', f'image_{idx}')}_metadata.json")
         with open(metadata_path, "w") as f_json:
             json.dump(serialize_deep_raw(metadata), f_json, indent=4)
 
