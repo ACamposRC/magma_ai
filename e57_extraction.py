@@ -6,7 +6,6 @@ import pye57
 import inspect
 
 
-
 def serialize_deep_raw(
     obj,
     _depth=0,
@@ -48,7 +47,8 @@ def serialize_deep_raw(
     # -----------------
     if isinstance(obj, (list, tuple, set)):
         return [
-            serialize_deep_raw(item, _depth + 1, _max_depth, call_functions, include_private, max_array_preview)
+            serialize_deep_raw(item, _depth + 1, _max_depth,
+                               call_functions, include_private, max_array_preview)
             for item in obj
         ]
 
@@ -120,7 +120,6 @@ def serialize_deep_raw(
     return str(obj)
 
 
-
 # ===============================
 # Utilities
 # ===============================
@@ -128,10 +127,6 @@ def distance(p1, p2):
     """Calculate Euclidean distance between two 3D points."""
     return np.sqrt(sum((a - b) ** 2 for a, b in zip(p1, p2)))
 
-
-
-import numpy as np
-import pye57
 
 def serialize_e57_node(node, max_array_preview=10):
     """
@@ -195,14 +190,13 @@ def serialize_e57_node(node, max_array_preview=10):
     return result
 
 
-
 # ===============================
 # Main function
 # ===============================
 def extract_and_save_images_and_metadata(e57_path, output_folder):
     """
     Extracts 2D images and metadata from an E57 file and saves them to disk.
-    
+
     - Extracts camera pose
     - Associates nearest sweep
     - Serializes clean JSON metadata
@@ -265,7 +259,8 @@ def extract_and_save_images_and_metadata(e57_path, output_folder):
                 rep = img_node["sphericalRepresentation"]
                 rep_type = "spherical"
             except KeyError:
-                print(f"No se encontró representación válida para imagen {idx}, se omite.")
+                print(
+                    f"No se encontró representación válida para imagen {idx}, se omite.")
                 continue
         metadata["representation_type"] = rep_type
 
@@ -283,12 +278,14 @@ def extract_and_save_images_and_metadata(e57_path, output_folder):
                 print(f"Could not decode image {idx}")
                 continue
 
-            name = img_node.get("name").value() if "name" in img_node else f"image_{idx}"
+            name = img_node.get("name").value(
+            ) if "name" in img_node else f"image_{idx}"
             image_path = os.path.join(output_folder, f"{name}.jpg")
             cv2.imwrite(image_path, image)
             metadata["image_file"] = image_path
         except KeyError:
-            print(f"No jpegImage found in representation for image {idx}, skipping.")
+            print(
+                f"No jpegImage found in representation for image {idx}, skipping.")
             continue
 
         # -------------------
@@ -297,7 +294,8 @@ def extract_and_save_images_and_metadata(e57_path, output_folder):
         img_position = None
         if img_node.get('pose'):
             pose = img_node["pose"]
-            translation = tuple(pose["translation"][i].value() for i in range(3))
+            translation = tuple(pose["translation"][i].value()
+                                for i in range(3))
             rotation = tuple(pose["rotation"][i].value() for i in range(4))
             metadata["pose"] = {
                 "translation": {"x": translation[0], "y": translation[1], "z": translation[2]},
@@ -311,19 +309,52 @@ def extract_and_save_images_and_metadata(e57_path, output_folder):
         print(rep_type)
         if rep_type == "pinhole":
             intrinsics = {}
-            if "focalLength" in rep:
-                intrinsics["focalLength"] = rep["focalLength"].value()
-            if "principalPoint" in rep:
-                intrinsics["principalPoint"] = [rep["principalPoint"][0].value(), rep["principalPoint"][1].value()]
-            if "pixelWidth" in rep and "pixelHeight" in rep:
-                intrinsics["pixelSize"] = {"width": rep["pixelWidth"].value(), "height": rep["pixelHeight"].value()}
-            metadata["camera_intrinsics"] = intrinsics
 
+            def get_val(node, key):
+                try:
+                    return node[key].value()
+                except Exception:
+                    return None
+
+            # Campos del PinholeRepresentation en E57 / libE57Format
+            # (si el exportador los incluyó en el archivo)
+            intrinsics["focalLength_m"] = get_val(
+                rep, "focalLength")     # metros
+            intrinsics["pixelWidth_m"] = get_val(
+                rep, "pixelWidth")      # metros/pixel
+            intrinsics["pixelHeight_m"] = get_val(
+                rep, "pixelHeight")     # metros/pixel
+            intrinsics["principalPointX"] = get_val(
+                rep, "principalPointX")  # píxeles
+            intrinsics["principalPointY"] = get_val(
+                rep, "principalPointY")  # píxeles
+            intrinsics["imageWidth_px"] = get_val(
+                rep, "imageWidth")      # píxeles
+            intrinsics["imageHeight_px"] = get_val(
+                rep, "imageHeight")     # píxeles
+
+            # Opcional: calcular fx, fy y la matriz K (en píxeles)
+            fx = (intrinsics["focalLength_m"] / intrinsics["pixelWidth_m"]
+                  if intrinsics["focalLength_m"] and intrinsics["pixelWidth_m"] else None)
+            fy = (intrinsics["focalLength_m"] / intrinsics["pixelHeight_m"]
+                  if intrinsics["focalLength_m"] and intrinsics["pixelHeight_m"] else None)
+
+            if (fx and fy and
+                intrinsics["principalPointX"] is not None and
+                    intrinsics["principalPointY"] is not None):
+                intrinsics["K"] = [
+                    [float(fx), 0.0, float(intrinsics["principalPointX"])],
+                    [0.0, float(fy), float(intrinsics["principalPointY"])],
+                    [0.0, 0.0, 1.0],
+                ]
+
+            metadata["camera_intrinsics"] = intrinsics
         # -------------------
         # Nearest sweep
         # -------------------
         if img_position:
-            distances = [distance(img_position, pos) if pos else float("inf") for pos in sweeps_positions]
+            distances = [distance(img_position, pos) if pos else float(
+                "inf") for pos in sweeps_positions]
             closest_idx = int(np.argmin(distances))
             metadata["closest_sweep_index"] = closest_idx
             print(dir(sweeps_metadata[closest_idx]))
@@ -353,6 +384,6 @@ def extract_and_save_images_and_metadata(e57_path, output_folder):
 # Main execution
 # ===============================
 if __name__ == "__main__":
-    e57_file_path = "clouds/cloud.e57"
+    e57_file_path = "clouds/parking.e57"
     output_folder = "output_images"
     extract_and_save_images_and_metadata(e57_file_path, output_folder)
