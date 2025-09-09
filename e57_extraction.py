@@ -6,7 +6,6 @@ import pye57
 import inspect
 
 
-
 def serialize_deep_raw(
     obj,
     _depth=0,
@@ -48,7 +47,8 @@ def serialize_deep_raw(
     # -----------------
     if isinstance(obj, (list, tuple, set)):
         return [
-            serialize_deep_raw(item, _depth + 1, _max_depth, call_functions, include_private, max_array_preview)
+            serialize_deep_raw(item, _depth + 1, _max_depth,
+                               call_functions, include_private, max_array_preview)
             for item in obj
         ]
 
@@ -120,7 +120,6 @@ def serialize_deep_raw(
     return str(obj)
 
 
-
 # ===============================
 # Utilities
 # ===============================
@@ -129,9 +128,27 @@ def distance(p1, p2):
     return np.sqrt(sum((a - b) ** 2 for a, b in zip(p1, p2)))
 
 
+def _quat_to_R3x3(w, x, y, z):
+    # normaliza por seguridad
+    n = (w*w + x*x + y*y + z*z) ** 0.5
+    if n == 0:
+        return [[1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0]]
+    w, x, y, z = w/n, x/n, y/n, z/n
+    r11 = 1 - 2*(y*y + z*z)
+    r12 = 2*(x*y - z*w)
+    r13 = 2*(x*z + y*w)
+    r21 = 2*(x*y + z*w)
+    r22 = 1 - 2*(x*x + z*z)
+    r23 = 2*(y*z - x*w)
+    r31 = 2*(x*z - y*w)
+    r32 = 2*(y*z + x*w)
+    r33 = 1 - 2*(x*x + y*y)
+    return [[r11, r12, r13],
+            [r21, r22, r23],
+            [r31, r32, r33]]
 
-import numpy as np
-import pye57
 
 def serialize_e57_node(node, max_array_preview=10):
     """
@@ -194,16 +211,71 @@ def serialize_e57_node(node, max_array_preview=10):
 
     return result
 
+# === pose ===
 
+
+def _safe_val(node, key, default=None):
+    try:
+        return float(node[key].value())
+    except Exception:
+        return default
+
+
+def read_pose_from_image_node(img_node):
+    """
+    Devuelve dict con las 7 propiedades:
+    {
+      "translation.x", "translation.y", "translation.z",
+      "rotation.w", "rotation.x", "rotation.y", "rotation.z"
+    }
+    o None si no hay pose.
+    """
+    try:
+        pose = img_node["pose"]
+    except Exception:
+        return None
+
+    try:
+        t = pose["translation"]
+        r = pose["rotation"]
+    except Exception:
+        return None
+
+    # NOTA: en E57 el cuaternión está documentado como (w, x, y, z).
+    # Leemos por CLAVE (no por índice) para evitar desorden.
+    tx = _safe_val(t, "x")
+    ty = _safe_val(t, "y")
+    tz = _safe_val(t, "z")
+
+    rw = _safe_val(r, "w")
+    rx = _safe_val(r, "x")
+    ry = _safe_val(r, "y")
+    rz = _safe_val(r, "z")
+
+    # Si falta algo crítico, devolvemos None
+    if tx is None or ty is None or tz is None or rw is None or rx is None or ry is None or rz is None:
+        return None
+
+    return {
+        "translation.x": tx,
+        "translation.y": ty,
+        "translation.z": tz,
+        "rotation.w": rw,
+        "rotation.x": rx,
+        "rotation.y": ry,
+        "rotation.z": rz,
+    }
 
 # ===============================
 # Main function
 # ===============================
+
+
 def extract_and_save_images_and_metadata(e57_path, output_folder):
     """
     Extracts 2D images and metadata from an E57 file and saves them to disk.
-    
-    - Extracts camera pose
+
+    - Extracts camera pose (position/orientation)
     - Associates nearest sweep
     - Serializes clean JSON metadata
     """
@@ -265,7 +337,8 @@ def extract_and_save_images_and_metadata(e57_path, output_folder):
                 rep = img_node["sphericalRepresentation"]
                 rep_type = "spherical"
             except KeyError:
-                print(f"No se encontró representación válida para imagen {idx}, se omite.")
+                print(
+                    f"No se encontró representación válida para imagen {idx}, se omite.")
                 continue
         metadata["representation_type"] = rep_type
 
@@ -283,47 +356,97 @@ def extract_and_save_images_and_metadata(e57_path, output_folder):
                 print(f"Could not decode image {idx}")
                 continue
 
-            name = img_node.get("name").value() if "name" in img_node else f"image_{idx}"
+            name = img_node.get("name").value(
+            ) if "name" in img_node else f"image_{idx}"
             image_path = os.path.join(output_folder, f"{name}.jpg")
             cv2.imwrite(image_path, image)
             metadata["image_file"] = image_path
         except KeyError:
-            print(f"No jpegImage found in representation for image {idx}, skipping.")
+            print(
+                f"No jpegImage found in representation for image {idx}, skipping.")
             continue
 
         # -------------------
-        # Camera pose
+        # Camera pose (solo 7 propiedades)
         # -------------------
         img_position = None
         if img_node.get('pose'):
             pose = img_node["pose"]
-            translation = tuple(pose["translation"][i].value() for i in range(3))
-            rotation = tuple(pose["rotation"][i].value() for i in range(4))
-            metadata["pose"] = {
-                "translation": {"x": translation[0], "y": translation[1], "z": translation[2]},
-                "rotation_quaternion": {"x": rotation[0], "y": rotation[1], "z": rotation[2], "w": rotation[3]},
-            }
-            img_position = translation
 
+            tx = pose["translation"]["x"].value()
+            ty = pose["translation"]["y"].value()
+            tz = pose["translation"]["z"].value()
+
+            rw = pose["rotation"]["w"].value()
+            rx = pose["rotation"]["x"].value()
+            ry = pose["rotation"]["y"].value()
+            rz = pose["rotation"]["z"].value()
+
+            metadata["position_orientation"] = {
+                "translation.x": tx,
+                "translation.y": ty,
+                "translation.z": tz,
+                "rotation.w": rw,
+                "rotation.x": rx,
+                "rotation.y": ry,
+                "rotation.z": rz,
+            }
+            img_position = (tx, ty, tz)
+
+            R = _quat_to_R3x3(rw, rx, ry, rz)
+            E57_pose = [
+                [R[0][0], R[0][1], R[0][2], tx],
+                [R[1][0], R[1][1], R[1][2], ty],
+                [R[2][0], R[2][1], R[2][2], tz],
+                [0.0,      0.0,      0.0,    1.0],
+            ]
+            # si prefieres el formato "aplanado" (16 valores) como en algunas UI:
+            E57_pose_flat = [v for row in E57_pose for v in row]
+
+            metadata["E57_pose"] = E57_pose           # matriz 4x4
         # -------------------
         # Camera intrinsics (pinhole only)
         # -------------------
         print(rep_type)
         if rep_type == "pinhole":
             intrinsics = {}
-            if "focalLength" in rep:
-                intrinsics["focalLength"] = rep["focalLength"].value()
-            if "principalPoint" in rep:
-                intrinsics["principalPoint"] = [rep["principalPoint"][0].value(), rep["principalPoint"][1].value()]
-            if "pixelWidth" in rep and "pixelHeight" in rep:
-                intrinsics["pixelSize"] = {"width": rep["pixelWidth"].value(), "height": rep["pixelHeight"].value()}
+
+            def get_val(node, key):
+                try:
+                    return node[key].value()
+                except Exception:
+                    return None
+
+            intrinsics["focalLength_m"] = get_val(rep, "focalLength")
+            intrinsics["pixelWidth_m"] = get_val(rep, "pixelWidth")
+            intrinsics["pixelHeight_m"] = get_val(rep, "pixelHeight")
+            intrinsics["principalPointX"] = get_val(rep, "principalPointX")
+            intrinsics["principalPointY"] = get_val(rep, "principalPointY")
+            intrinsics["imageWidth_px"] = get_val(rep, "imageWidth")
+            intrinsics["imageHeight_px"] = get_val(rep, "imageHeight")
+
+            fx = (intrinsics["focalLength_m"] / intrinsics["pixelWidth_m"]
+                  if intrinsics["focalLength_m"] and intrinsics["pixelWidth_m"] else None)
+            fy = (intrinsics["focalLength_m"] / intrinsics["pixelHeight_m"]
+                  if intrinsics["focalLength_m"] and intrinsics["pixelHeight_m"] else None)
+
+            if (fx and fy and
+                intrinsics["principalPointX"] is not None and
+                    intrinsics["principalPointY"] is not None):
+                intrinsics["K"] = [
+                    [float(fx), 0.0, float(intrinsics["principalPointX"])],
+                    [0.0, float(fy), float(intrinsics["principalPointY"])],
+                    [0.0, 0.0, 1.0],
+                ]
+
             metadata["camera_intrinsics"] = intrinsics
 
         # -------------------
         # Nearest sweep
         # -------------------
         if img_position:
-            distances = [distance(img_position, pos) if pos else float("inf") for pos in sweeps_positions]
+            distances = [distance(img_position, pos) if pos else float(
+                "inf") for pos in sweeps_positions]
             closest_idx = int(np.argmin(distances))
             metadata["closest_sweep_index"] = closest_idx
             print(dir(sweeps_metadata[closest_idx]))
@@ -338,6 +461,14 @@ def extract_and_save_images_and_metadata(e57_path, output_folder):
         else:
             metadata["closest_sweep_index"] = None
             metadata["closest_sweep_metadata"] = None
+
+        if "name" in img_node:
+            try:
+                metadata["name"] = img_node["name"].value()
+            except Exception:
+                metadata["name"] = f"image_{idx}"
+        else:
+            metadata["name"] = f"image_{idx}"
 
         # -------------------
         # Save JSON metadata

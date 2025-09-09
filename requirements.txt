@@ -1,0 +1,4 @@
+# requirements.txt
+numpy>=1.23,<3.0
+opencv-python-headless>=4.7,<5.0
+pye57>=0.4.18
